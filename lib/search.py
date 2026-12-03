@@ -396,11 +396,20 @@ def build(ws: Path, embed: bool = True, rebuild: bool = False, cfg: dict | None 
 
 # ---- query: exact -------------------------------------------------------------------
 
+def _speaker_key(label: str) -> str:
+    """Use the same case and separators for meeting and chat speaker labels."""
+    return " ".join(label.replace("_", " ").split()).casefold()
+
+
 def _filters(speaker: str | None, meeting: str | None) -> tuple[str, list]:
     where, params = "", []
     if speaker:
-        where += " AND speaker LIKE ?"
-        params.append(f"%{speaker}%")
+        key = _speaker_key(speaker)
+        if key:
+            where += " AND instr(whosaid_speaker_key(speaker), ?) > 0"
+            params.append(key)
+        else:
+            where += " AND 0"
     if meeting:
         where += " AND meeting LIKE ?"
         params.append(f"%{meeting}%")
@@ -419,6 +428,8 @@ def exact_hits(conn: sqlite3.Connection, q: str, k: int, speaker: str | None = N
     q = q.strip()
     if not q or k <= 0:
         return []
+    if speaker:
+        conn.create_function("whosaid_speaker_key", 1, _speaker_key, deterministic=True)
     where, params = _filters(speaker, meeting)
     sql = (f"SELECT {SEG_COLS}, snippet(seg, 6, '»', '«', '…', {SNIPPET_TOKENS}), bm25(seg) "
            f"FROM seg WHERE seg MATCH ?{where} ORDER BY rank")
@@ -518,7 +529,9 @@ def meaning_hits(conn: sqlite3.Connection, db: Path, cfg: dict, q: str, k: int,
     if not segs:
         raise SearchError("no embeddings match the current segments; run: whosaid index")
     qv = embed_texts(url, model, [q], QUERY_EMBED_TIMEOUT_S)[0]
-    spk_f = speaker.lower() if speaker else None
+    spk_f = _speaker_key(speaker) if speaker else None
+    if spk_f == "":
+        return []
     mtg_f = meeting.lower() if meeting else None
     if np is not None and not isinstance(matrix, list):
         sims = matrix @ np.asarray(qv, dtype=np.float32)
@@ -532,7 +545,7 @@ def meaning_hits(conn: sqlite3.Connection, db: Path, cfg: dict, q: str, k: int,
         if sims[i] <= 0:      # descending order: nothing after this is related to the query
             break
         rid, m, src, spk, sec, ts, ln, txt = segs[i]
-        if spk_f and spk_f not in spk.lower():
+        if spk_f and spk_f not in _speaker_key(spk):
             continue
         if mtg_f and mtg_f not in m.lower():
             continue
