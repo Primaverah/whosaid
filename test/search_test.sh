@@ -480,6 +480,37 @@ set -e
 assert_eq "$RC" 0 "pure-Python cosine path exits 0"
 assert_eq "$(py 'd[0]["speaker"], round(d[0]["score"], 3)')" "Carol_Example 0.577" "pure-Python cosine agrees"
 
+echo "== 8b. speaker label separators and literal percent signs"
+FILTER_WS="$TMP/filter-ws"
+mkdir -p "$FILTER_WS/2026-02-01-0900" "$FILTER_WS/2026-02-02-0900"
+cp "$WS/whosaid.toml" "$FILTER_WS/whosaid.toml"
+cat > "$FILTER_WS/2026-02-01-0900/transcript.speakers.txt" <<'EOF'
+[00:00:00] Alice_Example: budget update from meeting
+[00:00:15] AliceXExample: budget update from another speaker
+[00:00:30] Rate%Label: budget update with a literal percent
+[00:00:45] RateXLabel: budget update with no percent
+EOF
+cat > "$FILTER_WS/2026-02-02-0900/teams.speakers.txt" <<'EOF'
+[00:00:00] Alice Example: budget update from chat
+EOF
+run build "$FILTER_WS"
+assert_eq "$RC" 0 "build speaker filter fixtures"
+for mode in exact meaning hybrid; do
+  for label in Alice_Example 'alice   example'; do
+    run query "$FILTER_WS" budget --mode "$mode" --speaker "$label" --json
+    assert_eq "$RC" 0 "$mode speaker query succeeds"
+    assert_eq "$(py 'sorted(h["speaker"] for h in d)')" "['Alice Example', 'Alice_Example']" \
+      "$mode matches meeting and chat for $label, not a lookalike"
+  done
+  run query "$FILTER_WS" budget --mode "$mode" --speaker Alice --json
+  assert_eq "$RC" 0 "$mode partial speaker query succeeds"
+  assert_eq "$(py 'sorted(h["speaker"] for h in d)')" "['Alice Example', 'AliceXExample', 'Alice_Example']" \
+    "$mode preserves partial name matching"
+  run query "$FILTER_WS" budget --mode "$mode" --speaker 'Rate%Label' --json
+  assert_eq "$RC" 0 "$mode percent query succeeds"
+  assert_eq "$(py '[h["speaker"] for h in d]')" "['Rate%Label']" "$mode treats % literally"
+done
+
 echo "== 9. embed errors and Ollama down"
 run build "$WS" --rebuild --no-embed
 assert_text "embeddings skipped \(--no-embed\), 0/13 stored" "$OUT" "--rebuild --no-embed drops the vectors"
